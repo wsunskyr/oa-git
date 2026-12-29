@@ -47,6 +47,7 @@ from .layout_model import (
     LAYOUT_VIEW_TYPE,
     LayoutBlockage,
     LayoutBoundary,
+    LayoutCellProperty,
     LayoutEllipse,
     LayoutFigGroup,
     LayoutInstance,
@@ -530,8 +531,8 @@ def _compare_props_dict(
     *,
     category: str,
     path: str,
-    expected: Mapping[str, ParamValue],
-    actual: Mapping[str, ParamValue],
+    expected: Mapping[str, LayoutCellProperty],
+    actual: Mapping[str, LayoutCellProperty],
     coord_tol: float,
 ) -> None:
     for key in sorted(set(expected) | set(actual)):
@@ -1267,7 +1268,7 @@ def _infer_prop_type(value: Any) -> str:
 
 
 def _prop_triples_wire(
-    values: Mapping[str, ParamValue],
+    values: Mapping[str, LayoutCellProperty],
     explicit_types: Mapping[str, str] | None = None,
 ) -> list[list[Any]]:
     triples: list[list[Any]] = []
@@ -1277,6 +1278,8 @@ def _prop_triples_wire(
             if key not in explicit_types:
                 raise SchemaValidationError(f"missing explicit type for key {key!r}")
             vtype = explicit_types[key]
+        elif key == "termOrder" and isinstance(val, list):
+            vtype = "ILList"
         else:
             vtype = _infer_prop_type(val)
         triples.append([key, val, vtype])

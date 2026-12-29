@@ -256,6 +256,29 @@ procedure(oagitLayoutRestoreApplyProps(obj props)
   )
 )
 
+procedure(oagitLayoutRestoreApplyCellProps(cv props)
+  let((value propResult)
+    foreach(triple props
+      unless(oagitLayoutRestoreErrorCode
+        value = cadr(triple)
+        cond(
+          (!equal(car(triple) "termOrder") || !equal(caddr(triple) "ILList")
+            oagitLayoutRestoreApplyProps(cv list(triple)))
+          (!listp(value) || exists(name value !stringp(name))
+            oagitLayoutRestoreSetFailure(
+              "property_error" "layout termOrder must be a list of strings"))
+          (t
+            propResult = errset(dbCreateProp(cv "termOrder" "ILList" value) t)
+            unless(propResult && car(propResult)
+              oagitLayoutRestoreSetFailure(
+                "property_create_failed" "dbCreateProp failed for termOrder")))
+        )
+      )
+    )
+    !oagitLayoutRestoreErrorCode
+  )
+)
+
 procedure(oagitLayoutRestoreBuildParamList(pcellParams)
   let((out triple pName pValue rawType dbType converted)
     out = nil
@@ -1268,7 +1291,7 @@ procedure(oagitLayoutRestoreBuild(req cv techFile instByName mosaicByName)
     unless(oagitLayoutRestoreErrorCode
       oagitLayoutRestoreCreateFigGroups(cv req->fig_groups))
     unless(oagitLayoutRestoreErrorCode
-      oagitLayoutRestoreApplyProps(cv req->properties))
+      oagitLayoutRestoreApplyCellProps(cv req->properties))
     unless(oagitLayoutRestoreErrorCode
       oagitLayoutRestoreVerifyPCells(
         req->instances instByName req->mosaics mosaicByName))

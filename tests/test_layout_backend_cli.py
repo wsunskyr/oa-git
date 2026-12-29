@@ -361,6 +361,33 @@ def test_layout_term_order_roundtrip(tmp_path: Path) -> None:
         verify_layout_roundtrip(snapshot, _make_inverter_snapshot())
 
 
+@pytest.mark.parametrize(("value", "kind"), [([], "ILList"), ("legacy", "string")])
+def test_layout_term_order_keeps_property_type(value: Any, kind: str) -> None:
+    snapshot = build_layout_snapshot(SOURCE, (), cell_properties={"termOrder": value})
+    request = build_restore_layout_request_dict(
+        snapshot, TARGET, draft_cell="inv_draft", overwrite=False, allow_libraries=("sandbox",)
+    )
+    assert request["properties"] == [["termOrder", value, kind]]
+    assert snapshot.manifest.content_sha256 != build_layout_snapshot(SOURCE, ()).manifest.content_sha256
+
+
+@pytest.mark.parametrize("value", [["A", 1], [["A"]], [None]])
+def test_layout_term_order_rejects_non_strings(value: list[Any]) -> None:
+    payload = _load_inverter_payload()
+    payload["properties"]["termOrder"] = value
+    with pytest.raises(SchemaValidationError, match="termOrder"):
+        raw_layout_capture_to_snapshot(payload)
+
+
+def test_layout_term_order_exception_is_local_to_the_cellview() -> None:
+    with pytest.raises(SchemaValidationError, match="other"):
+        build_layout_snapshot(SOURCE, (), cell_properties={"other": ["B", "A"]})
+    payload = _load_inverter_payload()
+    payload["objects"][0]["props"] = {"termOrder": ["B", "A"]}
+    with pytest.raises(SchemaValidationError, match="termOrder"):
+        raw_layout_capture_to_snapshot(payload)
+
+
 def test_raw_layout_capture_to_snapshot_valid_and_fail_closed() -> None:
     snap = _make_inverter_snapshot()
     assert snap.manifest.cellview == SOURCE

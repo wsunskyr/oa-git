@@ -31,6 +31,7 @@ from .layout_model import (
     LAYOUT_VIEW_TYPE,
     LayoutBlockage,
     LayoutBoundary,
+    LayoutCellProperty,
     LayoutDefinition,
     LayoutEllipse,
     LayoutFigGroup,
@@ -333,6 +334,18 @@ def _canonical_param_map(
             item = _canonical_param_float(item)
         out[key] = item
     return out
+
+
+def _canonical_cell_properties(value: Any, path: str) -> dict[str, LayoutCellProperty]:
+    props = dict(_require_mapping(value, path))
+    result: dict[str, LayoutCellProperty] = {}
+    if isinstance(props.get("termOrder"), list):
+        result["termOrder"] = [
+            _require_text(name, f"{path}.termOrder[{i}]", nonempty=False)
+            for i, name in enumerate(props.pop("termOrder"))
+        ]
+    result.update(_canonical_param_map(props, path))
+    return result
 
 
 def _canonical_via_params(value: Any, path: str) -> dict[str, Any]:
@@ -1220,7 +1233,7 @@ def _make_def_id(kind: str, payload: Mapping[str, Any]) -> str:
 def encode_layout_jsonl(
     objects: Sequence[LayoutObject],
     *,
-    cell_properties: Mapping[str, ParamValue] | None = None,
+    cell_properties: Mapping[str, LayoutCellProperty] | None = None,
 ) -> tuple[bytes, bytes | None, tuple[LayoutDefinition, ...]]:
     """Render canonical ``objects.jsonl`` and optional deduplicated ``definitions.jsonl``.
 
@@ -1235,9 +1248,7 @@ def encode_layout_jsonl(
     """
 
     canon_objects = canonicalize_layout_objects(objects)
-    canon_cell_props = _canonical_param_map(
-        cell_properties or {}, "cell_properties", strip_metadata=True
-    )
+    canon_cell_props = _canonical_cell_properties(cell_properties or {}, "cell_properties")
 
     via_counts: Counter[str] = Counter()
     via_payloads: dict[str, dict[str, Any]] = {}
@@ -1765,13 +1776,13 @@ def decode_objects_jsonl(
     raw: bytes,
     *,
     definitions: Mapping[str, LayoutDefinition] | None = None,
-) -> tuple[tuple[LayoutObject, ...], dict[str, ParamValue]]:
+) -> tuple[tuple[LayoutObject, ...], dict[str, LayoutCellProperty]]:
     try:
         text = raw.decode("utf-8")
     except UnicodeDecodeError as exc:
         raise SnapshotIntegrityError("objects.jsonl is not valid UTF-8") from exc
     objects: list[LayoutObject] = []
-    cell_props: dict[str, ParamValue] = {}
+    cell_props: dict[str, LayoutCellProperty] = {}
     seen_cell_props = False
     for line_no, line in enumerate(text.splitlines(), start=1):
         if not line.strip():
@@ -1782,8 +1793,8 @@ def decode_objects_jsonl(
             if seen_cell_props:
                 raise _err("objects.jsonl contains duplicate cell_properties records")
             seen_cell_props = True
-            cell_props = _canonical_param_map(
-                mapping.get("props", {}), f"objects.jsonl:{line_no}.props", strip_metadata=True
+            cell_props = _canonical_cell_properties(
+                mapping.get("props", {}), f"objects.jsonl:{line_no}.props"
             )
         else:
             objects.append(
@@ -1813,7 +1824,7 @@ def build_layout_snapshot(
     cellview: CellViewRef,
     objects: Sequence[LayoutObject],
     *,
-    cell_properties: Mapping[str, ParamValue] | None = None,
+    cell_properties: Mapping[str, LayoutCellProperty] | None = None,
     omissions: Sequence[OmissionRecord] = (),
     metadata: Mapping[str, Any] | None = None,
 ) -> LayoutSnapshot:
@@ -1822,9 +1833,7 @@ def build_layout_snapshot(
     if not isinstance(cellview, CellViewRef):
         raise _err("cellview must be a CellViewRef")
     canon_objects = canonicalize_layout_objects(objects)
-    canon_cell_props = _canonical_param_map(
-        cell_properties or {}, "cell_properties", strip_metadata=True
-    )
+    canon_cell_props = _canonical_cell_properties(cell_properties or {}, "cell_properties")
     canon_omissions = _canonicalize_omissions(omissions)
     canon_meta = _canonical_json_value(
         _require_mapping(metadata or {}, "metadata"), "metadata"

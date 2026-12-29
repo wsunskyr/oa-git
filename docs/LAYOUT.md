@@ -45,7 +45,13 @@
 | `blockage` | `cv~>blockages` | `blockage_type`, optional `layer`, canonicalized `points` |
 | `boundary` | `cv~>prBoundary`, `areaBoundary`/`areaBoundaries`, `snapBoundary`/`snapBoundaries`, `clusterBoundaries` | Canonicalized ring `points` (deduplicated across singleton and plural OA attributes) |
 | `fig_group` | `cv~>figGroups` | `name`, `origin`, `orient`, `group_type` (read-only XL tags like `"modgen"` captured for diff, normalized cleanly to OA `"none"` on `dbCreateFigGroup` restore) |
-| `cell_properties` | Filtered `cv~>prop` | Only user scalar properties (SI float safe); strips Virtuoso GUI display settings & OA timestamps |
+| `cell_properties` | Filtered `cv~>prop` | User scalar properties (SI float safe) and the ordered `termOrder` string list. Strips Virtuoso GUI display settings and OA timestamps. |
+
+Layout capture stores an explicit `termOrder` of type `ILList` as a JSON array.
+Diff and merge treat the whole list as one property. Restore preserves the
+recorded order and leaves the property absent if the snapshot omits it.
+To recover an order omitted by an older exporter, capture the original layout again.
+This property is separate from the simulator CDF settings.
 
 ---
 

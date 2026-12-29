@@ -27,6 +27,7 @@ from .layout_model import (
     BBox,
     LayoutBlockage,
     LayoutBoundary,
+    LayoutCellProperty,
     LayoutEllipse,
     LayoutFigGroup,
     LayoutInstance,
@@ -43,7 +44,6 @@ from .layout_model import (
     LayoutSnapshot,
     LayoutVia,
     OmissionRecord,
-    ParamValue,
     SchemaValidationError,
     is_stripped_metadata_key,
 )
@@ -241,8 +241,10 @@ def _sort_conflicts(
     )
 
 
-def _normalize_cell_properties(props: Mapping[str, ParamValue]) -> dict[str, ParamValue]:
-    out: dict[str, ParamValue] = {}
+def _normalize_cell_properties(
+    props: Mapping[str, LayoutCellProperty],
+) -> dict[str, LayoutCellProperty]:
+    out: dict[str, LayoutCellProperty] = {}
     for key in sorted(props):
         if is_stripped_metadata_key(key):
             continue
