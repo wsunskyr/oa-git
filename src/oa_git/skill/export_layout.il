@@ -904,9 +904,86 @@ procedure(oagitLayoutExportIsAttachedTextDisplay(shape)
   (shape~>parent || shape~>associate || shape~>owner)
 )
 
+procedure(oagitLayoutExportMPPPart(part)
+  let((fields kind)
+    when(part~>termName error("MPP terminal subparts are unsupported"))
+    fields = list(list("layer" part~>layer)
+                  list("purpose" part~>purpose)
+                  list("net" oagitLayoutExportMaybeString(part~>netName))
+                  list("choppable" oagitLayoutExportBool(part~>choppable))
+                  list("begin_offset" part~>beginOffset)
+                  list("end_offset" part~>endOffset))
+    case(part~>type
+      ("enclosurePath"
+        kind = "enclosure"
+        fields = cons(list("enclosure" part~>enclosure) fields))
+      (("offsetPath" "rectangle")
+        kind = "offset"
+        fields = append(list(list("width" part~>width)
+                             list("sep" part~>separation)
+                             list("justification" part~>justification)) fields)
+        when(part~>type == "rectangle"
+          kind = "rect"
+          fields = append(list(list("length" part~>length)
+                               list("gap" part~>gap)
+                               list("space" part~>space)
+                               list("begin_seg_offset" part~>beginSegOffset)
+                               list("end_seg_offset" part~>endSegOffset)
+                               list("diagonal" oagitLayoutExportBool(part~>diagonal))) fields)))
+      (t error("Unsupported MPP subpart %L" part~>type)))
+    oagitLayoutExportObject(cons(list("kind" kind) fields))
+  )
+)
+
+procedure(oagitLayoutExportMPPHoles(rod)
+  let((holes dbu)
+    holes = rod~>chopHoles
+    dbu = float(rod~>cvId~>DBUPerUU)
+    /* IC6.1.8 can expose the complete DBU hole list in the first slot. */
+    when(holes && listp(caaar(holes))
+      unless(equal(cdr(holes) cdar(holes)) error("Unexpected MPP chop data"))
+      holes = car(holes))
+    oagitLayoutExportArray(foreach(mapcar hole holes
+      oagitLayoutExportPoints(foreach(mapcar pt hole
+        list(xCoord(pt) / dbu yCoord(pt) / dbu)))))
+  )
+)
+
+procedure(oagitLayoutExportMPPIndex(cv pinFigIds)
+  let((index rod parts slot recipe)
+    index = makeTable("oagitMPP" nil)
+    foreach(master cv~>shapes
+      when(master~>objType == "path"
+        rod = rodGetObj(master)
+        when(rod && rod~>dbId == master && rod~>subParts
+          when(rod~>align || rod~>userHandleNames || pinFigIds[master] || index[master]
+               || !rod~>subShapes || rodCheckMPPs(cv rod nil nil)
+            error("Unsupported constrained, pinned or invalid MPP %s" rod~>name))
+          parts = nil
+          for(i 0 length(rod~>subParts)-1
+            slot = car(exists(p rod~>subParts p~>name == sprintf(nil "subpart%d" i)))
+            unless(slot error("Unsupported named or discontinuous MPP subparts"))
+            parts = cons(oagitLayoutExportMPPPart(slot) parts))
+          recipe = list('jsonObject
+                        list("name" rod~>name)
+                        list("choppable" oagitLayoutExportBool(rodIsMasterChoppable(rod)))
+                        list("parts" oagitLayoutExportArray(reverse(parts)))
+                        list("holes" oagitLayoutExportMPPHoles(rod)))
+          index[master] = list(list("mpp" recipe))
+          foreach(child rod~>subShapes
+            when(index[child] || pinFigIds[child] || !member(child~>objType list("path" "rect"))
+              error("Unsupported shared, pinned or non-path/rect MPP member"))
+            when(exists(prop child~>prop prop~>name != "lxStickyNet")
+              error("Unsupported custom property on generated MPP member"))
+            index[child] = list(list("mpp_owner" rod~>name))))))
+    index
+  )
+)
+
 procedure(oagitLayoutExportShapes(cv pinFigIds)
   let((out omissions objType lpp layer purpose netName maybeNet props
-       pathStyle beginStyle endStyle labelType)
+       pathStyle beginStyle endStyle labelType mpp)
+    mpp = oagitLayoutExportMPPIndex(cv pinFigIds)
     out = nil
     omissions = nil
     foreach(shape cv~>shapes
@@ -926,13 +1003,13 @@ procedure(oagitLayoutExportShapes(cv pinFigIds)
             cond(
               (equal(objType "rect")
                 out = cons(
-                  list('jsonObject
+                  append(list('jsonObject
                        list("type" "rect")
                        list("layer" layer)
                        list("purpose" purpose)
                        list("bbox" oagitLayoutExportBBox(shape~>bBox))
                        list("net" maybeNet)
-                       list("props" props))
+                       list("props" props)) mpp[shape])
                   out))
               (equal(objType "polygon")
                 out = cons(
@@ -949,7 +1026,7 @@ procedure(oagitLayoutExportShapes(cv pinFigIds)
                                 oagitLayoutExportString(shape~>pathStyle)
                                 "truncateExtend")
                 out = cons(
-                  list('jsonObject
+                  append(list('jsonObject
                        list("type" "path")
                        list("layer" layer)
                        list("purpose" purpose)
@@ -959,7 +1036,7 @@ procedure(oagitLayoutExportShapes(cv pinFigIds)
                        list("begin_ext" oagitLayoutExportFloat(shape~>beginExt 0.0))
                        list("end_ext" oagitLayoutExportFloat(shape~>endExt 0.0))
                        list("net" maybeNet)
-                       list("props" props))
+                       list("props" props)) mpp[shape])
                   out))
               (equal(objType "pathSeg")
                 beginStyle = if(shape~>beginStyle
@@ -1317,12 +1394,12 @@ procedure(oagitLayoutExportFail(req code message)
 )
 
 procedure(oagitLayoutExportRun(req)
-  let((outPath lib cell view cv openedByScript captureResult response wrapped)
+  let((outPath lib cell view cv openedByScript captureResult captureError response wrapped)
     outPath = req->output_path
     lib = req->library
     cell = req->cell
     view = req->view
-    cv = dbFindOpenCellViewByName(lib cell view)
+    cv = oagitLayoutFindOpenCellView(lib cell view)
     if(cv
         then openedByScript = nil
         else
@@ -1347,10 +1424,11 @@ procedure(oagitLayoutExportRun(req)
               oagitLayoutExportClose(cv openedByScript)
               wrapped
             else
+              captureError = errset.errset
               oagitLayoutExportClose(cv openedByScript)
               oagitLayoutExportFail(
                 req "capture_failed"
-                sprintf(nil "unexpected layout capture error: %L" errset.errset))))
+                sprintf(nil "layout capture error: %L" captureError))))
     )
   )
 )

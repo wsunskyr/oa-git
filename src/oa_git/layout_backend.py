@@ -75,6 +75,7 @@ from .layout_model import (
 from .layout_snapshot import (
     build_layout_snapshot,
     layout_object_from_dict,
+    mpp_to_dict,
     read_layout_snapshot,
     write_layout_snapshot,
 )
@@ -1028,11 +1029,12 @@ def verify_layout_roundtrip(
         category="rect",
         expected_items=[o for o in expected.objects if isinstance(o, LayoutRect)],
         actual_items=[o for o in actual.objects if isinstance(o, LayoutRect)],
-        bucket_fn=lambda r: (r.layer, r.purpose, r.net),
+        bucket_fn=lambda r: (r.layer, r.purpose, r.net, r.mpp_owner),
         equal_fn=lambda a, b: (
             a.layer == b.layer
             and a.purpose == b.purpose
             and a.net == b.net
+            and a.mpp_owner == b.mpp_owner
             and _bbox_close(a.bbox, b.bbox, coord_tol)
             and _props_equal(a.props, b.props, coord_tol=coord_tol)
         ),
@@ -1089,11 +1091,13 @@ def verify_layout_roundtrip(
         category="path",
         expected_items=[o for o in expected.objects if isinstance(o, LayoutPath)],
         actual_items=[o for o in actual.objects if isinstance(o, LayoutPath)],
-        bucket_fn=lambda p: (p.layer, p.purpose, p.net, len(p.points)),
+        bucket_fn=lambda p: (p.layer, p.purpose, p.net, len(p.points), p.mpp_owner),
         equal_fn=lambda a, b: (
             a.layer == b.layer
             and a.purpose == b.purpose
             and a.net == b.net
+            and a.mpp == b.mpp
+            and a.mpp_owner == b.mpp_owner
             and a.path_style == b.path_style
             and _coord_close(a.width, b.width, coord_tol)
             and _coord_close(a.begin_ext, b.begin_ext, coord_tol)
@@ -1375,7 +1379,7 @@ def _shape_wire_dict(
     shape: LayoutRect | LayoutPathSeg | LayoutPath | LayoutPolygon | LayoutEllipse | LayoutLine,
 ) -> dict[str, Any]:
     if isinstance(shape, LayoutRect):
-        return {
+        out: dict[str, Any] = {
             "type": "rect",
             "layer": shape.layer,
             "purpose": shape.purpose,
@@ -1383,6 +1387,9 @@ def _shape_wire_dict(
             "net": shape.net,
             "props": _prop_triples_wire(shape.props),
         }
+        if shape.mpp_owner is not None:
+            out["mpp_owner"] = shape.mpp_owner
+        return out
     if isinstance(shape, LayoutPathSeg):
         return {
             "type": "path_seg",
@@ -1400,7 +1407,7 @@ def _shape_wire_dict(
             "props": _prop_triples_wire(shape.props),
         }
     if isinstance(shape, LayoutPath):
-        return {
+        out = {
             "type": "path",
             "layer": shape.layer,
             "purpose": shape.purpose,
@@ -1412,6 +1419,11 @@ def _shape_wire_dict(
             "net": shape.net,
             "props": _prop_triples_wire(shape.props),
         }
+        if shape.mpp is not None:
+            out["mpp"] = mpp_to_dict(shape.mpp)
+        if shape.mpp_owner is not None:
+            out["mpp_owner"] = shape.mpp_owner
+        return out
     if isinstance(shape, LayoutPolygon):
         return {
             "type": "polygon",

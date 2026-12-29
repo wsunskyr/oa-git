@@ -154,7 +154,7 @@ def test_export_layout_protocol_and_safety_primitives() -> None:
     for required in (
         "oagitLayoutExportRun",
         '"capture_layout"',
-        "dbFindOpenCellViewByName",
+        "oagitLayoutFindOpenCellView",
         'dbOpenCellViewByType(lib cell view nil "r")',
         "modifiedButNotSaved",
         "modified_but_not_saved",
