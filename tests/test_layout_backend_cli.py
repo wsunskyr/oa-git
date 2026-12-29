@@ -343,6 +343,24 @@ def test_restore_request_skill_renders_all_primitives_and_escapes(tmp_path: Path
 # ---------------------------------------------------------------------------
 
 
+def test_layout_term_order_roundtrip(tmp_path: Path) -> None:
+    payload = _load_inverter_payload()
+    payload["properties"]["termOrder"] = ["OUT", "VSS", "VDD", "IN"]
+    original = raw_layout_capture_to_snapshot(payload)
+    write_layout_snapshot(original, tmp_path / "layout")
+    snapshot = read_layout_snapshot(tmp_path / "layout")
+    request = build_restore_layout_request_dict(
+        snapshot, TARGET, draft_cell="inv_draft", overwrite=False, allow_libraries=("sandbox",)
+    )
+    assert request["properties"] == [
+        ["designIntent", "cmos_inverter", "string"],
+        ["termOrder", ["OUT", "VSS", "VDD", "IN"], "ILList"],
+    ]
+    assert verify_layout_roundtrip(original, snapshot).ok
+    with pytest.raises(RoundtripMismatchError, match="termOrder"):
+        verify_layout_roundtrip(snapshot, _make_inverter_snapshot())
+
+
 def test_raw_layout_capture_to_snapshot_valid_and_fail_closed() -> None:
     snap = _make_inverter_snapshot()
     assert snap.manifest.cellview == SOURCE
