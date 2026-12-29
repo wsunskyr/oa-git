@@ -50,7 +50,7 @@ from .layout_model import (
     Point2D,
     is_stripped_metadata_key,
 )
-from .layout_snapshot import canonicalize_layout_objects, quantize_layout_coord
+from .layout_snapshot import canonicalize_layout_objects, mpp_to_dict, quantize_layout_coord
 
 __all__ = [
     "LayoutShape",
@@ -597,6 +597,7 @@ def _to_plain(value: Any) -> Any:
         return {
             item.name: _to_plain(getattr(value, item.name))
             for item in sorted(fields(value), key=lambda f: f.name)
+            if item.name not in ("mpp", "mpp_owner") or getattr(value, item.name) is not None
         }
     if isinstance(value, Mapping):
         return {
@@ -1463,9 +1464,10 @@ def _format_value(value: Any) -> str:
     if isinstance(value, LayoutRect):
         net_s = f" net={value.net}" if value.net else ""
         props_s = f" props={dict(sorted(value.props.items()))!r}" if value.props else ""
+        owner_s = f" mpp_owner={value.mpp_owner!r}" if value.mpp_owner else ""
         return (
             f"{value.layer}:{value.purpose} rect "
-            f"[{list(value.bbox[0])}, {list(value.bbox[1])}]{net_s}{props_s}"
+            f"[{list(value.bbox[0])}, {list(value.bbox[1])}]{net_s}{props_s}{owner_s}"
         )
     if isinstance(value, LayoutPathSeg):
         net_s = f" net={value.net}" if value.net else ""
@@ -1482,9 +1484,15 @@ def _format_value(value: Any) -> str:
         )
     if isinstance(value, LayoutPath):
         net_s = f" net={value.net}" if value.net else ""
+        mpp_s = ""
+        if value.mpp is not None:
+            mpp_s = f" mpp={mpp_to_dict(value.mpp)!r}"
+        elif value.mpp_owner is not None:
+            mpp_s = f" mpp_owner={value.mpp_owner!r}"
+        points = value.points if mpp_s else len(value.points)
         return (
             f"{value.layer}:{value.purpose} path "
-            f"pts={len(value.points)} w={value.width} style={value.path_style}{net_s}"
+            f"pts={points} w={value.width} style={value.path_style}{net_s}{mpp_s}"
         )
     if isinstance(value, LayoutPolygon):
         net_s = f" net={value.net}" if value.net else ""

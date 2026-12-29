@@ -397,6 +397,7 @@ class LayoutRect:
     bbox: BBox
     net: str | None = None
     props: dict[str, ParamValue] = field(default_factory=dict)
+    mpp_owner: str | None = None
     obj_type: Literal["rect"] = field(default="rect", init=False)
 
 
@@ -412,6 +413,58 @@ class LayoutPolygon:
     obj_type: Literal["polygon"] = field(default="polygon", init=False)
 
 
+@dataclass(frozen=True, kw_only=True)
+class _MPPPart:
+    layer: str
+    purpose: str
+    net: str | None = None
+    choppable: bool
+    begin_offset: float
+    end_offset: float
+
+
+@dataclass(frozen=True, kw_only=True)
+class LayoutMPPEnclosure(_MPPPart):
+    enclosure: float
+    kind: Literal["enclosure"] = field(default="enclosure", init=False)
+
+
+@dataclass(frozen=True, kw_only=True)
+class _MPPPositionedPart(_MPPPart):
+    width: float
+    justification: str
+    sep: float
+
+
+@dataclass(frozen=True, kw_only=True)
+class LayoutMPPOffset(_MPPPositionedPart):
+    kind: Literal["offset"] = field(default="offset", init=False)
+
+
+@dataclass(frozen=True, kw_only=True)
+class LayoutMPPRect(_MPPPositionedPart):
+    length: float
+    space: float
+    gap: str
+    begin_seg_offset: float
+    end_seg_offset: float
+    diagonal: bool
+    kind: Literal["rect"] = field(default="rect", init=False)
+
+
+LayoutMPPPart = Union[LayoutMPPEnclosure, LayoutMPPOffset, LayoutMPPRect]
+
+
+@dataclass(frozen=True)
+class LayoutMPP:
+    """Ordered ROD recipe owned by a single directed master path."""
+
+    name: str
+    choppable: bool
+    parts: tuple[LayoutMPPPart, ...]
+    holes: tuple[tuple[Point2D, ...], ...] = ()
+
+
 @dataclass(frozen=True)
 class LayoutPath:
     """Multi-segment OA path on ``(layer, purpose)``."""
@@ -425,6 +478,8 @@ class LayoutPath:
     end_ext: float = 0.0
     net: str | None = None
     props: dict[str, ParamValue] = field(default_factory=dict)
+    mpp: LayoutMPP | None = None
+    mpp_owner: str | None = None
     obj_type: Literal["path"] = field(default="path", init=False)
 
 
@@ -669,6 +724,11 @@ __all__ = [
     "LayoutLine",
     "LayoutManifest",
     "LayoutMosaic",
+    "LayoutMPP",
+    "LayoutMPPEnclosure",
+    "LayoutMPPOffset",
+    "LayoutMPPPart",
+    "LayoutMPPRect",
     "LayoutNet",
     "LayoutObject",
     "LayoutPath",

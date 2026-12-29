@@ -55,6 +55,43 @@ This property is separate from the simulator CDF settings.
 
 ---
 
+### Editable ROD multipart paths
+
+Capture stores a named multipart path (MPP) as a directed `path` with an inline
+`mpp` recipe. Each generated path or rectangle retains its own geometry and
+an `mpp_owner` pointing to that name. An independent shape at the same coordinates
+has no owner. These optional fields participate in the content hash, geometry
+diff and restore verification. Conflicting edits to one group block a merge.
+
+The recipe records master choppability, chop points in user units and the
+ordered enclosure paths, offset paths and rectangle arrays. Restore calls
+`rodCreatePath` once per master, replays the chop holes and checks generated
+members in the draft before publishing. Existing snapshots without these fields
+remain flat. Recapture the original editable cellview to preserve the MPP.
+Use an MPP-aware reader and SKILL bridge together when restoring these snapshots.
+
+The supported subset uses flush, offset or variable ends and generated paths
+and rectangles. Capture rejects persistent alignments, user handles, pins,
+custom member properties and unsupported subparts. A capture error is a stop
+condition. Keep the source cellview intact.
+
+For a live check, load [the synthetic fixture](../tests/fixtures/layout/rod_mpp.il).
+Call `oagitTestMPP(cv scenario track shell shield cut)` on a separate empty
+scratch cellview per scenario, passing four valid layer names from the test
+technology. Save and close it, capture it, then restore into a clean workspace
+and recapture. Compare the content hashes. In a separate copy, move the
+master with `rodAlign` and `?maintain nil`, save, reopen and check the children.
+
+| Scenario | What to check |
+|---|---|
+| `corner` | Two enclosure paths, asymmetric offsets and different choppability |
+| `shield` | Left and right offset paths on different nets |
+| `rows` | Two rectangle arrays with minimum and distributed spacing |
+| `mixed` | All three subpart types and two holes on different segments |
+| `twins` | Two masters and an overlapping standalone rectangle that stays put |
+| `variable` | Unequal extensions at the master ends |
+| `aligned` | Capture must reject the maintained alignment |
+
 ## 3. Module Architecture & Integration Seam
 
 | Module | Responsibility |

@@ -156,7 +156,7 @@ procedure(oagitLayoutRestoreFail(req code message)
 
 procedure(oagitLayoutRestoreOpenMaster(lib cell view)
   let((master openedByScript)
-    master = dbFindOpenCellViewByName(lib cell view)
+    master = oagitLayoutFindOpenCellView(lib cell view)
     if(master
         then openedByScript = nil
         else
@@ -224,7 +224,7 @@ procedure(oagitLayoutRestoreParamValue(value paramType)
 )
 
 procedure(oagitLayoutRestoreApplyProps(obj props)
-  let((triple pName pValue rawType propType converted propResult)
+  let((triple pName pValue rawType propType converted propResult existing)
     foreach(triple props
       unless(oagitLayoutRestoreErrorCode
         pName = oagitLayoutRestoreString(car(triple))
@@ -244,11 +244,20 @@ procedure(oagitLayoutRestoreApplyProps(obj props)
               "property_error"
               sprintf(nil "invalid property value for %s" pName)))
           unless(oagitLayoutRestoreErrorCode
-            propResult = errset(dbCreateProp(obj pName propType converted) t)
-            unless(propResult && car(propResult)
-              oagitLayoutRestoreSetFailure(
-                "property_create_failed"
-                sprintf(nil "dbCreateProp failed for %s" pName))))
+            existing = car(exists(prop obj~>prop prop~>name == pName))
+            if(existing
+                then
+                  unless(existing~>valueType == propType &&
+                         equal(oagitLayoutRestoreParamValue(existing~>value propType) converted)
+                    oagitLayoutRestoreSetFailure(
+                      "property_create_failed"
+                      sprintf(nil "existing property differs for %s" pName)))
+                else
+                  propResult = errset(dbCreateProp(obj pName propType converted) t)
+                  unless(propResult && car(propResult)
+                    oagitLayoutRestoreSetFailure(
+                      "property_create_failed"
+                      sprintf(nil "dbCreateProp failed for %s" pName)))))
         )
       )
     )
@@ -652,10 +661,87 @@ procedure(oagitLayoutRestoreCreatePathSeg(cv lpp record)
   )
 )
 
+procedure(oagitLayoutRestoreMPP(cv record)
+  let((recipe args enc offsets cuts rod style)
+    recipe = record->mpp
+    foreach(part recipe->parts
+      args = list(?layer list(part->layer part->purpose) ?choppable part->choppable
+                  ?beginOffset part->begin_offset ?endOffset part->end_offset)
+      when(part->net args = append(args list(?netName part->net)))
+      case(part->kind
+        ("enclosure"
+          enc = cons(append(args list(?enclosure part->enclosure)) enc))
+        (("offset" "rect")
+          args = append(args list(?width part->width ?sep part->sep
+                                  ?justification part->justification))
+          if(part->kind == "offset"
+              then offsets = cons(args offsets)
+              else cuts = cons(append(args list(?length part->length ?gap part->gap
+                                  ?space part->space ?diagonal part->diagonal
+                                  ?beginSegOffset part->begin_seg_offset
+                                  ?endSegOffset part->end_seg_offset)) cuts)))
+        (t error("Unsupported MPP subpart %L" part->kind))))
+    style = case(record->path_style
+      ("truncateExtend" "flush")
+      ("extendExtend" "offset")
+      ("varExtendExtend" "variable")
+      (t error("Unsupported MPP path style %L" record->path_style)))
+    rod = rodCreatePath(?cvId cv ?name recipe->name ?layer list(record->layer record->purpose)
+                        ?pts record->points ?width record->width ?netName record->net
+                        ?endType style ?beginExt record->begin_ext ?endExt record->end_ext
+                        ?choppable recipe->choppable ?encSubPath reverse(enc)
+                        ?offsetSubPath reverse(offsets) ?subRect reverse(cuts))
+    unless(rod && rod~>name == recipe->name error("Cannot create MPP %s" recipe->name))
+    foreach(hole recipe->holes
+      unless(rodAddMPPChopHole(rod hole) error("Cannot chop MPP %s" recipe->name)))
+    when(rodCheckMPPs(cv rod nil nil) error("Invalid MPP %s" recipe->name))
+    rod
+  )
+)
+
+procedure(oagitLayoutRestoreMPPKey(kind layer purpose net points width style beg end sticky)
+  let((coords dims)
+    coords = foreach(mapcar pt points sprintf(nil "%.6f,%.6f" xCoord(pt) yCoord(pt)))
+    dims = when(width sprintf(nil "%.6f,%.6f,%.6f" width beg end))
+    sprintf(nil "%L" list(kind layer purpose net coords dims style sticky))
+  )
+)
+
+procedure(oagitLayoutRestoreVerifyMPP(rod record members)
+  let((want have path)
+    path = rod~>dbId
+    unless(path~>points == record->points && path~>width == record->width &&
+           path~>pathStyle == record->path_style && path~>net~>name == record->net &&
+           path~>beginExt == record->begin_ext && path~>endExt == record->end_ext &&
+           rodIsMasterChoppable(rod) == record->mpp->choppable &&
+           length(rod~>subParts) == length(record->mpp->parts)
+      error("Generated MPP master differs from snapshot for %s" rod~>name))
+    want = foreach(mapcar item members
+      oagitLayoutRestoreMPPKey(item->type item->layer item->purpose
+                               item->net or(item->points item->bbox) item->width item->path_style
+                               item->begin_ext item->end_ext
+                               cadr(assoc("lxStickyNet" item->props))))
+    have = foreach(mapcar item rod~>subShapes
+      oagitLayoutRestoreMPPKey(item~>objType item~>layerName item~>purpose item~>net~>name
+                               if(item~>objType == "rect" item~>bBox item~>points)
+                               when(item~>objType == "path" item~>width)
+                               when(item~>objType == "path" item~>pathStyle)
+                               when(item~>objType == "path" item~>beginExt)
+                               when(item~>objType == "path" item~>endExt)
+                               oagitLayoutRestoreBoolNorm(item~>lxStickyNet)))
+    unless(equal(sort(want 'alphalessp) sort(have 'alphalessp))
+      error("Generated MPP shapes differ from snapshot for %s" rod~>name))
+  )
+)
+
 procedure(oagitLayoutRestoreCreateShapes(cv records)
-  let((record shapeType layer purpose lpp pStyle width sRes shape netName net)
+  let((record shapeType layer purpose lpp pStyle width sRes shape netName net members rod)
+    members = makeTable("oagitMPPMembers" nil)
+    foreach(item records
+      when(item->mpp_owner
+        members[item->mpp_owner] = cons(item members[item->mpp_owner])))
     foreach(record records
-      unless(oagitLayoutRestoreErrorCode
+      unless(oagitLayoutRestoreErrorCode || record->mpp_owner
         shapeType = oagitLayoutRestoreString(
                       if(record->type record->type record->shape_kind))
         layer = oagitLayoutRestoreString(record->layer)
@@ -663,6 +749,11 @@ procedure(oagitLayoutRestoreCreateShapes(cv records)
         lpp = list(layer purpose)
         shape = nil
         cond(
+          (record->mpp
+            rod = oagitLayoutRestoreMPP(cv record)
+            oagitLayoutRestoreVerifyMPP(rod record members[rod~>name])
+            oagitLayoutRestoreCountShapes = oagitLayoutRestoreCountShapes + length(rod~>subShapes)
+            shape = rod~>dbId)
           (equal(shapeType "rect")
             sRes = errset(dbCreateRect(cv lpp record->bbox) t)
             shape = if(sRes car(sRes) nil))
@@ -704,7 +795,7 @@ procedure(oagitLayoutRestoreCreateShapes(cv records)
             netName = if(record->net && strlen(oagitLayoutRestoreString(record->net)) > 0
                           oagitLayoutRestoreString(record->net)
                           nil)
-            when(netName
+            when(netName && !record->mpp
               net = dbMakeNet(cv netName)
               unless(net && dbAddFigToNet(shape net)
                 oagitLayoutRestoreSetFailure(
@@ -1310,7 +1401,7 @@ procedure(oagitLayoutRestoreBuild(req cv techFile instByName mosaicByName)
 
 procedure(oagitLayoutRestoreRun(req)
   let((target lib cell view draft_cell overwrite cv tfRes techFile
-       instByName mosaicByName buildResult copyResult pubCv stillOpen cleanupResult)
+       instByName mosaicByName buildResult copyResult pubCv cleanupResult)
     oagitLayoutRestoreErrorCode = nil
     oagitLayoutRestoreErrorMessage = nil
     oagitLayoutRestorePCellVerified = nil
@@ -1391,13 +1482,7 @@ procedure(oagitLayoutRestoreRun(req)
                         oagitLayoutRestoreSetFailure(
                           "cleanup_failed"
                           "layout draft cleanup failed"))
-                      when(pubCv && !eq(pubCv cv)
-                        errset(dbClose(pubCv) t)
-                        errset(dbPurge(pubCv) t))
-                      stillOpen = dbFindOpenCellViewByName(lib cell view)
-                      when(stillOpen && !eq(stillOpen cv)
-                        errset(dbClose(stillOpen) t)
-                        errset(dbPurge(stillOpen) t))
+                      oagitLayoutRestoreClosePublished(pubCv cv lib cell view)
                       if(oagitLayoutRestoreErrorCode
                           then oagitLayoutRestoreWriteResponse(req nil nil)
                           else oagitLayoutRestoreWriteResponse(req t t)))
@@ -1415,12 +1500,10 @@ procedure(oagitLayoutRunRestore(req)
 procedure(oagitLayoutRestoreClosePublished(pubCv draftCv lib cell view)
   let((stillOpen)
     when(pubCv && !eq(pubCv draftCv)
-      errset(dbClose(pubCv) t)
+      errset(dbClose(pubCv) t))
+    stillOpen = oagitLayoutFindOpenCellView(lib cell view)
+    when(stillOpen && eq(stillOpen pubCv) && !eq(pubCv draftCv)
       errset(dbPurge(pubCv) t))
-    stillOpen = dbFindOpenCellViewByName(lib cell view)
-    when(stillOpen && !eq(stillOpen draftCv)
-      errset(dbClose(stillOpen) t)
-      errset(dbPurge(stillOpen) t))
     t
   )
 )
@@ -1431,7 +1514,7 @@ procedure(oagitLayoutRestoreReadback(lib cell view)
       (!isCallable('oagitLayoutExportBuildResponse)
         list(nil "readback_unavailable" "oagitLayoutExportBuildResponse is not loaded"))
       (t
-        rbCv = dbFindOpenCellViewByName(lib cell view)
+        rbCv = oagitLayoutFindOpenCellView(lib cell view)
         if(rbCv
             then openedByScript = nil
             else

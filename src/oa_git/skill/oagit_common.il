@@ -1,5 +1,12 @@
 /* Shared, deterministic JSON and safety helpers for the oa-git SKILL bridge. */
 
+procedure(oagitLayoutFindOpenCellView(lib cell view)
+  if(isCallable('dbFindOpenCellViewByName)
+      then dbFindOpenCellViewByName(lib cell view)
+      else car(exists(cv dbGetOpenCellViews()
+                 cv~>libName == lib && cv~>cellName == cell && cv~>viewName == view)))
+)
+
 procedure(oagitJsonEscape(text)
   let((i n ch chSym code out codeRes)
     i = 1

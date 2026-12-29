@@ -21,6 +21,7 @@ import re
 import tempfile
 from collections import Counter, defaultdict
 from collections.abc import Iterable, Mapping, Sequence
+from dataclasses import fields
 from pathlib import Path
 from typing import Any
 
@@ -40,6 +41,11 @@ from .layout_model import (
     LayoutLine,
     LayoutManifest,
     LayoutMosaic,
+    LayoutMPP,
+    LayoutMPPEnclosure,
+    LayoutMPPOffset,
+    LayoutMPPPart,
+    LayoutMPPRect,
     LayoutNet,
     LayoutObject,
     LayoutPath,
@@ -513,6 +519,104 @@ def _canonical_custom_style(
     return tuple(quantize_layout_coord(item, precision) for item in raw)
 
 
+_MPP_PART_TYPES = {
+    "enclosure": LayoutMPPEnclosure,
+    "offset": LayoutMPPOffset,
+    "rect": LayoutMPPRect,
+}
+
+
+def _mpp_text(value: Any, path: str) -> str:
+    text = _require_text(value, path)
+    if any(ord(c) < 32 or ord(c) == 127 for c in text):
+        raise _err(f"{path} contains a control character")
+    return text
+
+
+def _mpp_part_dict(part: LayoutMPPPart) -> dict[str, Any]:
+    if type(part) not in _MPP_PART_TYPES.values():
+        raise _err("mpp.parts must contain typed MPP subparts")
+    record = {f.name: getattr(part, f.name) for f in fields(part)}
+    if part.net is None:
+        del record["net"]
+    return record
+
+
+def mpp_to_dict(mpp: LayoutMPP) -> dict[str, Any]:
+    """Return the inline recipe shared by JSONL, diff and restore."""
+    if not isinstance(mpp, LayoutMPP):
+        raise _err("path.mpp must be a LayoutMPP")
+    return {
+        "name": mpp.name,
+        "choppable": mpp.choppable,
+        "parts": [_mpp_part_dict(p) for p in _require_sequence(mpp.parts, "mpp.parts")],
+        "holes": [
+            [list(_require_sequence(pt, "mpp.holes point")) for pt in _require_sequence(hole, "mpp.hole")]
+            for hole in _require_sequence(mpp.holes, "mpp.holes")
+        ],
+    }
+
+
+def _mpp_part(value: Any, path: str, precision: int) -> LayoutMPPPart:
+    raw = _require_mapping(value, path)
+    kind = _require_text(raw.get("kind"), f"{path}.kind")
+    cls = _MPP_PART_TYPES.get(kind)
+    if cls is None:
+        raise _err(f"{path}.kind has unsupported value {kind!r}")
+    allowed = {f.name for f in fields(cls)}
+    if raw.keys() - allowed:
+        raise _err(f"{path} unexpected fields {sorted(raw.keys() - allowed)!r}")
+    args: dict[str, Any] = {}
+    for key in sorted(allowed - {"kind"}):
+        item = raw.get(key)
+        field_path = f"{path}.{key}"
+        if key == "net" and item is None:
+            continue
+        if key in {"choppable", "diagonal"}:
+            args[key] = _require_bool(item, field_path)
+        elif key in {"layer", "purpose", "net", "gap", "justification"}:
+            args[key] = _mpp_text(item, field_path)
+            if key == "gap" and item not in {"distribute", "minimum"}:
+                raise _err(f"{field_path} has unsupported value {item!r}")
+            if key == "justification" and item not in {"center", "left", "right"}:
+                raise _err(f"{field_path} has unsupported value {item!r}")
+        else:
+            num = quantize_layout_coord(_require_finite_number(item, field_path), precision)
+            if key in {"width", "length"} and num <= 0:
+                raise _err(f"{field_path} must be positive")
+            if key == "space" and num < 0:
+                raise _err(f"{field_path} must be nonnegative")
+            args[key] = num
+    return cls(**args)
+
+
+def _mpp_from_dict(value: Any, path: str, precision: int = 6) -> LayoutMPP:
+    raw = _require_mapping(value, path)
+    extra = raw.keys() - {"name", "choppable", "parts", "holes"}
+    if extra:
+        raise _err(f"{path} unexpected fields {sorted(extra)!r}")
+    parts = _require_sequence(raw.get("parts"), f"{path}.parts")
+    if not parts:
+        raise _err(f"{path}.parts must not be empty")
+    holes = _require_sequence(raw.get("holes"), f"{path}.holes")
+    subparts = tuple(_mpp_part(p, f"{path}.parts[{i}]", precision) for i, p in enumerate(parts))
+    ranks = [tuple(_MPP_PART_TYPES).index(p.kind) for p in subparts]
+    if ranks != sorted(ranks):
+        raise _err(f"{path}.parts must follow ROD enclosure, offset, rectangle order")
+    choppable = _require_bool(raw.get("choppable"), f"{path}.choppable")
+    if choppable and not all(p.choppable for p in subparts):
+        raise _err(f"{path} with a choppable master requires all subparts to be choppable")
+    return LayoutMPP(
+        name=_mpp_text(raw.get("name"), f"{path}.name"),
+        choppable=choppable,
+        parts=subparts,
+        holes=tuple(
+            canonicalize_polyline_points(hole, f"{path}.holes[{i}]", precision=precision)
+            for i, hole in enumerate(holes)
+        ),
+    )
+
+
 def canonicalize_layout_object(obj: LayoutObject, *, precision: int = 6) -> LayoutObject:
     """Validate and normalize one layout object to canonical form."""
 
@@ -629,6 +733,7 @@ def canonicalize_layout_object(obj: LayoutObject, *, precision: int = 6) -> Layo
             bbox=canonicalize_bbox(obj.bbox, "rect.bbox", precision),
             net=_require_optional_text(obj.net, "rect.net"),
             props=_canonical_param_map(obj.props, "rect.props"),
+            mpp_owner=_mpp_text(obj.mpp_owner, "rect.mpp_owner") if obj.mpp_owner is not None else None,
         )
 
     if isinstance(obj, LayoutPolygon):
@@ -647,16 +752,28 @@ def canonicalize_layout_object(obj: LayoutObject, *, precision: int = 6) -> Layo
         style = _require_text(obj.path_style, "path.path_style")
         if style not in VALID_PATH_STYLES:
             raise _err(f"path.path_style has unsupported value {style!r}")
+        mpp = None
+        points = canonicalize_polyline_points(obj.points, "path.points", precision=precision)
+        if obj.mpp is not None:
+            if obj.mpp_owner is not None:
+                raise _err("path cannot specify both mpp and mpp_owner")
+            if style not in {"extendExtend", "truncateExtend", "varExtendExtend"}:
+                raise _err(f"unsupported MPP master path style {style!r}")
+            if width <= 0 or any(a == b for a, b in zip(points, points[1:])):
+                raise _err("MPP master requires a positive width and nonzero segments")
+            mpp = _mpp_from_dict(mpp_to_dict(obj.mpp), "path.mpp", precision)
         return LayoutPath(
             layer=_require_text(obj.layer, "path.layer"),
             purpose=_require_text(obj.purpose, "path.purpose"),
-            points=canonicalize_polyline_points(obj.points, "path.points", precision=precision),
+            points=points,
             width=width,
             path_style=style,
             begin_ext=quantize_layout_coord(obj.begin_ext, precision),
             end_ext=quantize_layout_coord(obj.end_ext, precision),
             net=_require_optional_text(obj.net, "path.net"),
             props=_canonical_param_map(obj.props, "path.props"),
+            mpp=mpp,
+            mpp_owner=_mpp_text(obj.mpp_owner, "path.mpp_owner") if obj.mpp_owner is not None else None,
         )
 
     if isinstance(obj, LayoutPathSeg):
@@ -916,6 +1033,8 @@ def _object_inline_dict(obj: LayoutObject) -> dict[str, Any]:
             "purpose": obj.purpose,
             "bbox": [list(obj.bbox[0]), list(obj.bbox[1])],
         }
+        if obj.mpp_owner is not None:
+            d["mpp_owner"] = obj.mpp_owner
         if obj.net is not None:
             d["net"] = obj.net
         if obj.props:
@@ -946,6 +1065,10 @@ def _object_inline_dict(obj: LayoutObject) -> dict[str, Any]:
             "begin_ext": obj.begin_ext,
             "end_ext": obj.end_ext,
         }
+        if obj.mpp is not None:
+            d["mpp"] = mpp_to_dict(obj.mpp)
+        if obj.mpp_owner is not None:
+            d["mpp_owner"] = obj.mpp_owner
         if obj.net is not None:
             d["net"] = obj.net
         if obj.props:
@@ -1164,6 +1287,8 @@ def canonicalize_layout_objects(
     seen_instances: set[str] = set()
     seen_mosaics: set[str] = set()
     seen_fig_groups: set[str] = set()
+    mpp_names: set[str] = set()
+    mpp_owners: set[str] = set()
     pr_boundary_count = 0
     for obj in canonical:
         if isinstance(obj, LayoutNet):
@@ -1182,10 +1307,22 @@ def canonicalize_layout_objects(
             if obj.name in seen_fig_groups:
                 raise _err(f"duplicate layout fig_group name {obj.name!r}")
             seen_fig_groups.add(obj.name)
+        elif isinstance(obj, LayoutPath) and obj.mpp is not None:
+            if obj.mpp.name in mpp_names:
+                raise _err(f"duplicate MPP master name {obj.mpp.name!r}")
+            mpp_names.add(obj.mpp.name)
+        elif isinstance(obj, (LayoutPath, LayoutRect)) and obj.mpp_owner is not None:
+            if obj.props and (set(obj.props) != {"lxStickyNet"} or obj.props["lxStickyNet"] is not True):
+                raise _err("unsupported generated MPP member properties")
+            mpp_owners.add(obj.mpp_owner)
         elif isinstance(obj, LayoutBoundary) and obj.boundary_kind == "prBoundary":
             pr_boundary_count += 1
             if pr_boundary_count > 1:
                 raise _err("layout cannot contain more than one prBoundary")
+    if mpp_owners - mpp_names:
+        raise _err(f"unknown mpp_owner names {sorted(mpp_owners - mpp_names)!r}")
+    if mpp_names - mpp_owners:
+        raise _err(f"MPP masters without members {sorted(mpp_names - mpp_owners)!r}")
     canonical.sort(key=_object_sort_key)
     return tuple(canonical)
 
@@ -1423,6 +1560,11 @@ def layout_object_from_dict(
 
     mapping = _require_mapping(data, path)
     obj_type = _require_text(mapping.get("type"), f"{path}.type")
+    if "mpp" in mapping and obj_type != "path":
+        raise _err(f"{path}.mpp is only valid on a path")
+    if "mpp_owner" in mapping and obj_type not in {"path", "rect"}:
+        raise _err(f"{path}.mpp_owner is only valid on a path or rect")
+    owner = _mpp_text(mapping["mpp_owner"], f"{path}.mpp_owner") if "mpp_owner" in mapping else None
     defs = definitions or {}
 
     def resolve_props(
@@ -1543,6 +1685,7 @@ def layout_object_from_dict(
                 layer=_require_text(mapping.get("layer"), f"{path}.layer"),
                 purpose=_require_text(mapping.get("purpose", "drawing"), f"{path}.purpose"),
                 bbox=canonicalize_bbox(mapping.get("bbox"), f"{path}.bbox"),
+                mpp_owner=owner,
                 net=_require_optional_text(mapping.get("net"), f"{path}.net"),
                 props=props,
             )
@@ -1566,6 +1709,8 @@ def layout_object_from_dict(
             LayoutPath(
                 layer=_require_text(mapping.get("layer"), f"{path}.layer"),
                 purpose=_require_text(mapping.get("purpose", "drawing"), f"{path}.purpose"),
+                mpp_owner=owner,
+                mpp=_mpp_from_dict(mapping["mpp"], f"{path}.mpp") if "mpp" in mapping else None,
                 points=canonicalize_polyline_points(mapping.get("points"), f"{path}.points"),
                 width=quantize_layout_coord(mapping.get("width", 0.0)),
                 path_style=_require_text(
@@ -2102,6 +2247,7 @@ __all__ = [
     "decode_objects_jsonl",
     "encode_layout_jsonl",
     "layout_object_from_dict",
+    "mpp_to_dict",
     "layout_snapshot_dir_for",
     "quantize_layout_coord",
     "quantize_layout_xy",

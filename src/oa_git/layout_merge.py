@@ -202,6 +202,7 @@ def _to_plain(value: Any) -> Any:
         return {
             item.name: _to_plain(getattr(value, item.name))
             for item in sorted(fields(value), key=lambda f: f.name)
+            if item.name not in ("mpp", "mpp_owner") or getattr(value, item.name) is not None
         }
     if isinstance(value, Mapping):
         return {
@@ -1473,6 +1474,16 @@ def _detect_via_spatial_overlaps(
 # ---------------------------------------------------------------------------
 
 
+def _mpp_groups(objects: Sequence[LayoutObject]) -> dict[str, list[LayoutPath | LayoutRect]]:
+    groups: dict[str, list[LayoutPath | LayoutRect]] = defaultdict(list)
+    for obj in objects:
+        if isinstance(obj, LayoutPath) and obj.mpp is not None:
+            groups[obj.mpp.name].append(obj)
+        elif isinstance(obj, (LayoutPath, LayoutRect)) and obj.mpp_owner is not None:
+            groups[obj.mpp_owner].append(obj)
+    return groups
+
+
 def _partition_objects(
     objects: Sequence[LayoutObject],
 ) -> dict[str, list[Any]]:
@@ -1557,6 +1568,17 @@ def merge_layouts(
 
     conflicts: list[LayoutMergeConflict] = []
     merged_objects: list[LayoutObject] = []
+
+    _merge_mapping(
+        _mpp_groups(base_objects),
+        _mpp_groups(ours_objects),
+        _mpp_groups(theirs_objects),
+        domain="geometry",
+        path_prefix="mpp",
+        conflicts=conflicts,
+    )
+    if conflicts:
+        return LayoutMergeResult(ok=False, snapshot=None, conflicts=_sort_conflicts(conflicts))
 
     # Keyed/named entities (field-level 3-way merge)
     merged_objects.extend(
