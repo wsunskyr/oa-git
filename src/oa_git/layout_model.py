@@ -600,13 +600,16 @@ LayoutObject = Union[
 ]
 
 
+LayoutCellProperty = ParamValue | list[str]
+
+
 @dataclass(frozen=True)
 class LayoutSnapshot:
     """Complete canonical snapshot of an OpenAccess layout CellView."""
 
     manifest: LayoutManifest
     objects: tuple[LayoutObject, ...] = ()
-    cell_properties: dict[str, ParamValue] = field(default_factory=dict)
+    cell_properties: dict[str, LayoutCellProperty] = field(default_factory=dict)
     omissions: tuple[OmissionRecord, ...] = ()
 
     def objects_by_type(self, obj_type: str) -> tuple[LayoutObject, ...]:
@@ -657,6 +660,7 @@ __all__ = [
     "LAYOUT_VIEW_TYPE",
     "LayoutBlockage",
     "LayoutBoundary",
+    "LayoutCellProperty",
     "LayoutDefinition",
     "LayoutEllipse",
     "LayoutFigGroup",

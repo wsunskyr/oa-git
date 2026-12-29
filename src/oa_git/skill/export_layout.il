@@ -304,11 +304,17 @@ procedure(oagitLayoutExportPropsObject(props)
 )
 
 procedure(oagitLayoutExportCellProperties(props)
-  let((out propName propType)
+  let((out propName propType names)
     out = nil
     foreach(prop props
       propName = oagitLayoutExportString(prop~>name)
       propType = oagitLayoutExportString(prop~>valueType)
+      when(equal(propName "termOrder") && equal(propType "ILList")
+        names = prop~>value
+        when(!listp(names) || exists(name names !stringp(name))
+          error("layout termOrder must be a list of strings"))
+        out = cons(list(propName oagitLayoutExportArray(names)) out)
+      )
       when(strlen(propName) > 0 &&
            !equal(propType "hierProp") &&
            !oagitLayoutExportStrippedMetaPropP(propName) &&

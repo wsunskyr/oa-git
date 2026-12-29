@@ -395,6 +395,23 @@ def test_connectivity_only_text_formatting_and_json_determinism() -> None:
     )
 
 
+def test_layout_term_order_diff_and_merge() -> None:
+    order = ["Y", "A<1>", "A<0>"]
+    base = _snap(cell_properties={"termOrder": order})
+    order.reverse()
+    ours = _snap(cell_properties={"termOrder": order})
+    theirs = _snap(cell_properties={"termOrder": ["A<1>", "A<0>", "Y"]})
+
+    assert base.manifest.content_sha256 != ours.manifest.content_sha256
+    (change,) = diff_layouts(base, ours).connectivity.cell_property_changes
+    assert change.key == "termOrder"
+    assert change.old == ["Y", "A<1>", "A<0>"]
+    assert change.new == ["A<0>", "A<1>", "Y"]
+    assert merge_layouts(base, ours, base).snapshot == ours
+    (conflict,) = merge_layouts(base, ours, theirs).conflicts
+    assert conflict.path == "cell_properties.termOrder"
+
+
 def test_cellview_change_is_reported_without_object_changes() -> None:
     old = _snap(_base_objects(), cellview=CellViewRef("work", "inv_a", "layout"))
     new = _snap(_base_objects(), cellview=CellViewRef("work", "inv_b", "layout"))
